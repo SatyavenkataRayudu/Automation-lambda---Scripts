@@ -1,0 +1,57 @@
+import boto3
+import json
+from datetime import datetime, timezone, timedelta
+
+def lambda_handler(event, context):
+    kms = boto3.client('kms')
+    keys_not_rotated = []
+    days_threshold = 90
+    now = datetime.now(timezone.utc)
+
+    # List all KMS keys
+    keys = kms.list_keys()['Keys']
+
+    for key in keys:
+        key_id = key['KeyId']
+
+        # Get key metadata
+        desc = kms.describe_key(KeyId=key_id)['KeyMetadata']
+
+        # Skip AWS-managed keys (not rotatable)
+        if desc['KeyManager'] == 'AWS':
+            continue
+
+        # Check if rotation is enabled
+        try:
+            rotation_status = kms.get_key_rotation_status(KeyId=key_id)
+            if not rotation_status['KeyRotationEnabled']:
+                keys_not_rotated.append({
+                    'KeyId': key_id,
+                    'ARN': desc['Arn'],
+                    'Reason': 'Rotation disabled',
+                    'CreationDate': desc['CreationDate'].strftime("%Y-%m-%d")
+                })
+            else:
+                # If rotation is enabled, we approximate based on creation date
+                key_age = now - desc['CreationDate']
+                if key_age.days > days_threshold:
+                    keys_not_rotated.append({
+                        'KeyId': key_id,
+                        'ARN': desc['Arn'],
+                        'Reason': f'Rotation enabled, but key is {key_age.days} days old',
+                        'CreationDate': desc['CreationDate'].strftime("%Y-%m-%d")
+                    })
+
+        except kms.exceptions.UnsupportedOperationException:
+            # Some keys may not support rotation
+            keys_not_rotated.append({
+                'KeyId': key_id,
+                'ARN': desc['Arn'],
+                'Reason': 'Rotation not supported',
+                'CreationDate': desc['CreationDate'].strftime("%Y-%m-%d")
+            })
+
+    return {
+        'statusCode': 200,
+        'body': json.dumps(keys_not_rotated, indent=2)
+    }
